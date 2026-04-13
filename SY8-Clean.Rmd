@@ -1,0 +1,957 @@
+---
+title: "SY8 Data Analysis"
+output: html_document
+date: "2025-05-19"
+---
+
+```{r setup, include=FALSE}
+library(ggplot2)
+library(tidyr)
+library(tibble)
+library(lme4) 
+library(lmerTest)  
+library(emmeans)  
+library(patchwork)
+library(dplyr)
+library(knitr)
+library(kableExtra)
+library(lme4)
+library(broom.mixed)
+library(gt)
+library(car)
+library(stringr)
+```
+
+
+### Create PAM figures for differences in photosynthetic efficiency
+
+```{r setup, include=FALSE}
+DF <- read.csv("PAM-Data.csv")
+
+# Remove rows with NA in Avg.Fv.Fm
+DF <- DF %>% filter(!is.na(Avg.Fv.Fm))
+
+# Convert categorical variables to factors
+DF$Genotype <- as.factor(DF$Genotype)
+DF$Genotype.Ramet <- as.factor(DF$Genotype.Ramet)
+DF$Treat <- as.factor(DF$Treat)
+DF$Source.Nursery <- as.factor(DF$Source.Nursery)
+
+# Calculate overall mean Avg.Fv.Fm by Genotype for ranking
+genotype_ranking <- DF %>%
+  group_by(Genotype) %>%
+  summarise(mean_FvFm = mean(Avg.Fv.Fm, na.rm = TRUE),st_dev = mean(St.Dev, na.rm = TRUE),.groups = "drop" ) %>%
+  arrange(mean_FvFm)
+
+# Reorder Genotype factor levels based on mean_FvFm
+DF$Genotype <- factor(DF$Genotype, levels = genotype_ranking$Genotype)
+
+# Create boxplot with overlaid points
+ggplot(DF, aes(x = Genotype, y = Avg.Fv.Fm, fill = Treat)) +
+  geom_boxplot(outlier.shape = NA, position = position_dodge(width = 0.9)) +
+  geom_point(aes(color = Treat), 
+             position = position_dodge(width = 0.9), 
+             size = 2, 
+             alpha = 0.6) +
+  facet_wrap(~ Source.Nursery, scales = "free_x") +
+  scale_fill_manual(values = c("Control" = "#56B4E9", "OA" = "#009E73", "OW" = "#D55E00", "OWOA" = "#CC79A7")) +
+  scale_color_manual(values = c("Control" = "#56B4E9", "OA" = "#009E73", "OW" = "#D55E00", "OWOA" = "#CC79A7")) +
+  theme_minimal() +
+  labs(
+    title = "Avg Fv/Fm by Genotype, Treatment, and Source Nursery",x = "Genotype",y = "Avg Fv/Fm",fill = "Treatment",color = "Treatment") +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    plot.title = element_text(hjust = 0.5, size = 12),
+    axis.title = element_text(size = 10),
+    legend.position = "bottom",
+    strip.text = element_text(size = 10),
+    panel.border = element_rect(colour = "black", fill = NA, linewidth = 0.5),
+    strip.background = element_rect(colour = "black", fill = "white", linewidth = 0.5))
+
+ggsave("PAM-Box-Points.png", width = 10, height = 6, dpi = 300, bg = "white")
+
+### For Treatment
+
+ggplot(DF, aes(x = Treat, y = Avg.Fv.Fm, fill = Treat)) +
+  geom_boxplot(outlier.shape = NA) +
+  geom_point(aes(color = Treat), 
+             position = position_dodge(width = 0.9), 
+             size = 2, 
+             alpha = 0.6) +
+  scale_fill_manual(values = c("Control" = "#56B4E9", "OA" = "#009E73", "OW" = "#D55E00", "OWOA" = "#CC79A7")) +
+  scale_color_manual(values = c("Control" = "#56B4E9",  "OA" = "#009E73",  "OW" = "#D55E00",  "OWOA" = "#CC79A7")) +
+  theme_minimal() +
+  labs(title = "Avg Fv/Fm by Treatment", x = "Treatment",
+    y = "Avg Fv/Fm", fill = "Treatment", color = "Treatment") +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1), legend.position = "bottom") +
+  scale_fill_manual(values = c("Control" = "#56B4E9", "OA" = "#009E73", "OW" = "#D55E00", "OWOA" = "#CC79A7"))
+
+ggsave("PAM-Box-Treatment-Points.png", width = 10, height = 6, dpi = 300, bg = "white")
+
+
+
+# Summarize data to get mean Avg.Fv.Fm and use provided St.Dev by Genotype and Treat
+plot_data <- DF %>%
+  group_by(Genotype, Treat, Source.Nursery) %>%
+  summarise(
+    mean_FvFm = mean(Avg.Fv.Fm, na.rm = TRUE),
+    st_dev = mean(St.Dev, na.rm = TRUE),
+    .groups = "drop")
+
+# Filter for Control, OW, OWOA, and OA, pivot to wide format
+combined_data <- plot_data %>%
+  filter(Treat %in% c("Control", "OW", "OWOA", "OA")) %>%
+  pivot_wider(
+    names_from = Treat,
+    values_from = c(mean_FvFm, st_dev),
+    names_sep = "_" ) %>%
+  mutate(
+    diff_FvFm_OW_Control = mean_FvFm_OW - mean_FvFm_Control,
+    diff_FvFm_OWOA_Control = mean_FvFm_OWOA - mean_FvFm_Control,
+    diff_FvFm_OA_Control = mean_FvFm_OA - mean_FvFm_Control,
+    pooled_st_dev_OW = sqrt(st_dev_Control^2 + st_dev_OW^2),
+    pooled_st_dev_OWOA = sqrt(st_dev_Control^2 + st_dev_OWOA^2),
+    pooled_st_dev_OA = sqrt(st_dev_Control^2 + st_dev_OA^2))
+
+# Create a data frame to define genotype order based on diff_FvFm_OW_Control (greatest to smallest)
+genotype_order <- combined_data %>%
+  arrange((diff_FvFm_OW_Control)) %>%
+  select(Genotype) %>%
+  pull(Genotype)
+
+# Reshape data for plotting
+plot_data_long <- combined_data %>%
+  select(Genotype, Source.Nursery, diff_FvFm_OW_Control, diff_FvFm_OWOA_Control, diff_FvFm_OA_Control, 
+         pooled_st_dev_OW, pooled_st_dev_OWOA, pooled_st_dev_OA) %>%
+  pivot_longer(
+    cols = c(diff_FvFm_OA_Control, diff_FvFm_OW_Control, diff_FvFm_OWOA_Control),
+    names_to = "Comparison",
+    values_to = "diff_FvFm") %>%
+  mutate(
+    pooled_st_dev = case_when(
+      Comparison == "diff_FvFm_OW_Control" ~ pooled_st_dev_OW,
+      Comparison == "diff_FvFm_OWOA_Control" ~ pooled_st_dev_OWOA,
+      Comparison == "diff_FvFm_OA_Control" ~ pooled_st_dev_OA),
+    Comparison = factor(Comparison, 
+                        levels = c("diff_FvFm_OA_Control", "diff_FvFm_OW_Control", "diff_FvFm_OWOA_Control"),
+                        labels = c("OA - Control", "OW - Control", "OWOA - Control")),
+    Genotype = factor(Genotype, levels = genotype_order))
+
+# Create combined bar plot with facet wrap by Source.Nursery
+ggplot(plot_data_long, aes(x = Genotype, y = diff_FvFm, fill = Comparison)) +
+  geom_bar(stat = "identity", position = position_dodge(width = 0.9)) +
+  # Uncomment to include error bars
+  # geom_errorbar(aes(ymin = diff_FvFm - pooled_st_dev, 
+  #                   ymax = diff_FvFm + pooled_st_dev),
+  #               position = position_dodge(width = 0.9), 
+  #               width = 0.2) +
+  facet_wrap(~ Source.Nursery, scales = "free_x") +
+  scale_fill_manual(values = c("OA - Control" = "#009E73", "OW - Control" = "#D55E00","OWOA - Control" = "#CC79A7")) +
+  theme_minimal() +
+  labs(x = "Genotype", y = "Relative Difference in Mean Fv/Fm", fill = "Comparison") +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    plot.title = element_text(hjust = 0.5, size = 12),
+    axis.title = element_text(size = 10),
+    legend.position = "bottom",
+    strip.text = element_text(size = 10),
+    panel.border = element_rect(colour = "black", fill = NA, linewidth = 0.5),
+    strip.background = element_rect(colour = "black", fill = "white", linewidth = 0.5)
+  )
+
+# Save the plot
+ggsave("PAM-Compare-OA.png", width = 10, height = 6, dpi = 300, bg = "white")
+```
+
+#### Create SA figures for differences in 2D SA
+
+```{r setup, include=FALSE}
+DF1 <- read.csv("2D-photo.csv")
+
+# Convert categorical variables to factors
+DF1$Genotype <- as.factor(DF1$Genotype)
+DF1$Treat <- as.factor(DF1$Treat)
+DF1$Source.Nursery <- as.factor(DF1$Source.Nursery)
+
+# Calculate tissue surface area change
+DF1 <- DF1 %>%
+  mutate(Tissue_Change = X2D_SA_F_Tissue - X2D_SA_I_Tissue)
+
+# Summarize tissue change by Genotype, Treat, and Source.Nursery
+plot_data <- DF1 %>%
+  group_by(Genotype, Treat, Source.Nursery) %>%
+  summarise(Mean_Change = mean(Tissue_Change, na.rm = TRUE),SD_Change = sd(Tissue_Change, na.rm = TRUE), n = sum(!is.na(Tissue_Change)),.groups = "drop")
+
+# Filter for Control, OW, OWOA, and OA, pivot to wide format
+combined_data <- plot_data %>%
+  filter(Treat %in% c("Control", "OW", "OWOA", "OA")) %>%
+  pivot_wider(names_from = Treat, values_from = c(Mean_Change, SD_Change, n), names_sep = "_") %>%
+  mutate(
+    diff_Change_OW_Control = Mean_Change_OW - Mean_Change_Control,
+    diff_Change_OWOA_Control = Mean_Change_OWOA - Mean_Change_Control,
+    diff_Change_OA_Control = Mean_Change_OA - Mean_Change_Control,
+    pooled_sd_OW = sqrt(SD_Change_Control^2 + SD_Change_OW^2),
+    pooled_sd_OWOA = sqrt(SD_Change_Control^2 + SD_Change_OWOA^2),
+    pooled_sd_OA = sqrt(SD_Change_Control^2 + SD_Change_OA^2))
+
+# Create a data frame to define genotype order based on diff_Change_OW_Control (greatest to smallest)
+genotype_order <- combined_data %>%
+  arrange((diff_Change_OW_Control)) %>%
+  select(Genotype) %>%
+  pull(Genotype)
+
+# Reshape data for plotting
+plot_data_long <- combined_data %>%
+  select(Genotype, Source.Nursery, diff_Change_OA_Control, diff_Change_OW_Control, diff_Change_OWOA_Control,
+         pooled_sd_OA, pooled_sd_OW, pooled_sd_OWOA) %>%
+  pivot_longer(cols = c(diff_Change_OA_Control, diff_Change_OW_Control, diff_Change_OWOA_Control), names_to = "Comparison", values_to = "diff_Change") %>%
+  mutate(pooled_sd = case_when(
+      Comparison == "diff_Change_OA_Control" ~ pooled_sd_OA,
+      Comparison == "diff_Change_OW_Control" ~ pooled_sd_OW,
+      Comparison == "diff_Change_OWOA_Control" ~ pooled_sd_OWOA),
+    Comparison = factor(Comparison, levels = c("diff_Change_OA_Control", "diff_Change_OW_Control", "diff_Change_OWOA_Control"), labels = c("OA - Control", "OW - Control", "OWOA - Control")),
+    Genotype = factor(Genotype, levels = genotype_order))
+
+
+# Create combined bar plot with facet wrap by Source.Nursery
+ggplot(plot_data_long, aes(x = Genotype, y = diff_Change, fill = Comparison)) +
+  geom_bar(stat = "identity", position = position_dodge(width = 0.9)) +
+  # Uncomment to include error bars
+  # geom_errorbar(aes(ymin = diff_Change - pooled_sd, ymax = diff_Change + pooled_sd),
+  #               position = position_dodge(width = 0.9), width = 0.2) +
+  facet_wrap(~ Source.Nursery, scales = "free_x") +
+  scale_fill_manual(values = c("OA - Control" = "#009E73", "OW - Control" = "#D55E00", "OWOA - Control" = "#CC79A7"))+
+  scale_y_continuous(limits = c(-4, 4)) +
+  theme_minimal() +
+  labs(#title = "Difference in Tissue Surface Area Change Between Treatments per Genotype and Source Nursery", 
+    x = "Genotype",
+    y = "Relative Differences in Surface Area (cm²)",
+    fill = "Comparison") +
+  theme( axis.text.x = element_text(angle = 45, hjust = 1), plot.title = element_text(hjust = 0.5, size = 12),
+    axis.title = element_text(size = 10), legend.position = "bottom", strip.text = element_text(size = 10),
+    panel.border = element_rect(colour = "black", fill = NA, linewidth = 0.5),
+    strip.background = element_rect(colour = "black", fill = "white", linewidth = 0.5))
+
+
+
+ggsave("Genotype-difference-tissueloss-nursery.png", width = 10, height = 6, dpi = 300, bg = "white")
+
+
+
+
+
+# Summarize mean tissue loss by genotype and treatment
+tissue_loss_summary <- DF1 %>%
+  group_by(Genotype, Treat) %>%
+  summarise(
+    Mean_Loss = mean(Tissue_Change, na.rm = TRUE),
+    SD_Loss = sd(Tissue_Change, na.rm = TRUE),
+    n = n(),
+    .groups = "drop")
+
+# Order genotypes by overall mean tissue loss (least to most, for consistency)
+genotype_order <- DF1 %>%
+  group_by(Genotype) %>%
+  summarise(Mean_Loss = mean(Tissue_Change, na.rm = TRUE)) %>%
+  arrange(Mean_Loss) %>%
+  pull(Genotype)
+
+# Apply genotype order
+tissue_loss_summary <- tissue_loss_summary %>%
+  mutate(Genotype = factor(Genotype, levels = genotype_order))
+
+
+# Apply genotype order to DF1
+DF1 <- DF1 %>%
+  mutate(Genotype = factor(Genotype, levels = genotype_order))
+
+
+### Plot with facet wraps for nursery
+
+
+ggplot(DF1, aes(x = Genotype, y = Tissue_Change, fill = Treat)) +
+  geom_boxplot(outlier.shape = NA) +
+  geom_point(aes(color = Treat), position = position_dodge(width = 0.9), size = 2, alpha = 0.6) +
+  scale_fill_manual(values = c("Control" = "#56B4E9",  "OA" = "#009E73", "OW" = "#D55E00", "OWOA" = "#CC79A7")) +
+  scale_color_manual(values = c("Control" = "#56B4E9", "OA" = "#009E73", "OW" = "#D55E00", "OWOA" = "#CC79A7")) +
+  scale_y_continuous(limits = c(-5, 5)) +
+  facet_wrap(~ Source.Nursery, scales = "free_x") +  # Facet by Source.Nursery
+  theme_minimal() +
+  labs(title = "Mean Change in Tissue Surface Area by Genotype, Treatment, and Source Nursery", y = "Change in Surface Area (cm²)", x = "Genotype") +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    plot.title = element_text(hjust = 0.5, size = 12),
+    axis.title = element_text(size = 10),
+    legend.position = "bottom",
+    legend.title = element_text(size = 10),
+    legend.text = element_text(size = 8),
+    strip.text = element_text(size = 10),
+    panel.border = element_rect(colour = "black", fill = NA, linewidth = 0.5),
+    strip.background = element_rect(colour = "black", fill = "white", linewidth = 0.5)) +
+  scale_fill_manual(values = c("Control" = "#56B4E9", "OA" = "#009E73", "OW" = "#D55E00", "OWOA" = "#CC79A7"),
+    labels = c("Control", "OA", "OW", "OWOA"))
+
+
+ggsave("Genotype-Box-Points.png", width = 10, height = 6, dpi = 300, bg = "white")
+
+
+
+
+####Tissue loss per treatment
+
+# Create boxplot
+ggplot(DF1, aes(x = Treat, y = Tissue_Change, fill = Treat)) +
+  geom_boxplot(outlier.shape = NA) +
+    geom_point(aes(color = Treat), position = position_dodge(width = 0.9), size = 2, alpha = 0.6) +
+  scale_fill_manual(values = c("Control" = "#56B4E9", "OA" = "#009E73", "OW" = "#D55E00", "OWOA" = "#CC79A7")) +
+  scale_color_manual(values = c("Control" = "#56B4E9", "OA" = "#009E73", "OW" = "#D55E00", "OWOA" = "#CC79A7")) +
+  scale_y_continuous(limits = c(-5, 5)) +
+  theme_minimal() +
+  labs(title = "Avg Change in Tissue Surface Area by Treatment", y = "Change in Surface Area (cm²)", x = "Treatment" ) +
+  theme(
+    axis.text.x = element_text(hjust = 1),
+    plot.title = element_text(hjust = 0.5, size = 12),
+    axis.title = element_text(size = 10),
+    legend.position = "bottom",
+    legend.title = element_text(size = 10),
+    legend.text = element_text(size = 8)) +
+  scale_fill_manual(values = c("Control" = "#56B4E9", "OA" = "#009E73", "OW" = "#D55E00", "OWOA" = "#CC79A7"),
+    labels = c("Control", "OA", "OW", "OWOA"))
+
+ggsave("Tissue_Loss_Treatment-Box-Points.png", width = 10, height = 6, dpi = 300, bg = "white")
+
+
+```
+
+
+###### PAM data analysis
+
+
+```{r cars}
+
+#Load and preprocess data
+DF <- read.csv("PAM-Data.csv")
+DF <- DF %>% filter(!is.na(Avg.Fv.Fm))  #Remove rows with NA in Avg.Fv.Fm
+DF$Genotype <- as.factor(DF$Genotype)
+DF$Treat <- as.factor(DF$Treat)
+
+# Summarize data to get mean Avg.Fv.Fm, mean St.Dev, and sample size by Genotype and Treat
+summary_table <- DF %>%
+  group_by(Genotype, Treat) %>%
+  summarise(Mean_FvFm = mean(Avg.Fv.Fm, na.rm = TRUE), SD_FvFm = mean(St.Dev, na.rm = TRUE), Sample_Size = n(), .groups = "drop") %>%
+  mutate(Mean_SD = paste0(sprintf("%.3f", Mean_FvFm), " ± ", sprintf("%.3f", SD_FvFm))) %>%
+  select(Genotype, Treat, Mean_SD, Sample_Size)
+
+# Create a formatted table using kable and kableExtra
+FVFM_table <- kable(summary_table, col.names = c("Genotype", "Treatment", "Mean Fv/Fm ± SD", "Sample Size"),
+              align = c("l", "l", "c", "c"), caption = "Mean Photosynthetic Efficiency (Fv/Fm) ± SD and Sample Size by Genotype and Treatment", format = "html") %>%
+  kable_styling(bootstrap_options = c("striped", "hover", "condensed", "bordered"), full_width = FALSE, font_size = 12, position = "center") %>%
+  add_header_above(c(" " = 2, "Statistics" = 2)) %>%
+  row_spec(0, bold = TRUE, background = "#f2f2f2") %>%
+  column_spec(1, width = "4cm") %>%
+  column_spec(2, width = "4cm") %>%
+  column_spec(3, width = "3cm") %>%
+  column_spec(4, width = "3cm") %>%
+  footnote(general = "Mean Fv/Fm and SD are calculated from the dataset and rounded to three decimal places. Sample Size (n) represents the number of observations per group.", general_title = "Note: ")
+
+# Save the table as an HTML file
+html_file <- "fvfm_summary_table.html"
+save_kable(FVFM_table, file = html_file)
+
+
+# Print the table to console for verification
+print(FVFM_table)
+
+
+
+#### Find significance use LM model and ANOVA #####################
+
+# Fit the linear mixed-effects model to get ANOVA results
+model <- lmer(Avg.Fv.Fm ~ Genotype * Treat + (1 | Genotype), data = DF)
+anova_result <- anova(model)
+print(anova_result)
+
+# Extract F and p-value for Genotype main effect
+genotype_f_value <- anova_result["Genotype", "F value"]
+genotype_p_value <- anova_result["Genotype", "Pr(>F)"]
+
+# Identify top 3 and bottom 3 genotypes based on overall mean Fv/Fm
+genotype_ranking <- DF %>%
+  group_by(Genotype) %>%
+  summarise(mean_FvFm = mean(Avg.Fv.Fm, na.rm = TRUE), .groups = "drop") %>%
+  arrange(mean_FvFm) %>%
+  slice(c(1:3, (n()-2):n()))  # Select bottom 3 and top 3
+
+# Filter data to include only top 3 and bottom 3 genotypes
+selected_genotypes <- genotype_ranking$Genotype
+DF_filtered <- DF %>% filter(Genotype %in% selected_genotypes)
+
+# Summarize data to get mean Avg.Fv.Fm, mean St.Dev, and sample size by Genotype and Treat
+summary_table <- DF_filtered %>%
+  group_by(Genotype, Treat) %>%
+  summarise(Mean_FvFm = mean(Avg.Fv.Fm, na.rm = TRUE),SD_FvFm = mean(St.Dev, na.rm = TRUE),Sample_Size = n(),
+    .groups = "drop") %>%
+  mutate( Mean_SD = paste0(sprintf("%.3f", Mean_FvFm), " ± ", sprintf("%.3f", SD_FvFm)),F_value = sprintf("%.2f", genotype_f_value), P_value = ifelse(genotype_p_value < 0.001, format(genotype_p_value, digits = 3, scientific = TRUE), sprintf("%.3f", genotype_p_value))) %>%
+  select(Genotype, Treat, Mean_SD, Sample_Size, F_value, P_value)
+
+# Create a formatted table using kable and kableExtra
+SIG_table <- kable(summary_table, col.names = c("Genotype", "Treatment", "Mean Fv/Fm ± SD", "Sample Size", "F-value", "P-value"), align = c("l", "l", "c", "c", "c", "c"), caption = "Mean Photosynthetic Efficiency (Fv/Fm) ± SD, Sample Size, and LMM Genotype Effect for Top 3 and Bottom 3 Genotypes", format = "html") %>%
+  kable_styling(bootstrap_options = c("striped", "hover", "condensed", "bordered"), full_width = FALSE, font_size = 12, position = "center") %>%
+  add_header_above(c(" " = 2, "Statistics" = 4)) %>%
+  row_spec(0, bold = TRUE, background = "#f2f2f2") %>%
+  column_spec(1, width = "3cm") %>%
+  column_spec(2, width = "3cm") %>%
+  column_spec(3, width = "3cm") %>%
+  column_spec(4, width = "2.5cm") %>%
+  column_spec(5, width = "2.5cm") %>%
+  column_spec(6, width = "2.5cm") %>%
+  footnote(general = "Mean Fv/Fm and SD are calculated from the dataset and rounded to three decimal places. Sample Size (n) represents the number of observations per group. F-value and P-value are from the LMM genotype main effect (p < 0.05). Top 3 and bottom 3 genotypes are based on overall mean Fv/Fm across all treatments.",
+    general_title = "Note: ")
+
+# Save the table as an HTML file
+html_file <- "fvfm_summary_table.html"
+save_kable(SIG_table, file = html_file)
+
+
+# Print the table to console for verification
+print(SIG_table)
+```
+
+
+
+### Analyze Fv Fm data for interaction between genotype and treat
+
+```{r cars}
+# Fit a linear mixed-effects model
+model <- lmer(Avg.Fv.Fm ~ Genotype * Treat + (1 | Genotype), data = DF)
+
+# Check model assumptions
+# Residuals vs Fitted
+plot(model, resid(., scaled = TRUE) ~ fitted(.), main = "Residuals vs Fitted")
+
+# Normality of residuals
+qqnorm(resid(model))
+qqline(resid(model), col = "red")
+
+# Summary of the model
+summary(model)
+
+
+# ANOVA to test significance of fixed effects
+anova(model)
+
+# Post-hoc comparisons for Genotype and Treat interaction
+emm <- emmeans(model, ~ Genotype | Treat)
+pairs(emm, adjust = "tukey")  # Pairwise comparisons within each Treat level
+
+summary(emm)
+
+
+
+# Extract and process fixed effects
+fixed_effects <- broom.mixed::tidy(model, effects = "fixed") %>%
+  mutate(
+    pval_numeric = p.value,  # store original numeric p-value
+    stars = case_when(pval_numeric < 0.001 ~ "***",pval_numeric < 0.01  ~ "**",pval_numeric < 0.05  ~ "*", pval_numeric < 0.1   ~ ".",TRUE ~ ""),
+    p.value = formatC(pval_numeric, format = "e", digits = 3),  # format for display
+    p.value = paste0(p.value, stars)  # append stars to formatted p-value
+  ) %>%
+  select(term, estimate, std.error, statistic, p.value) %>%
+  rename(Term = term, Estimate = estimate,`Std. Error` = std.error,`t-value` = statistic,`p-value` = p.value)
+
+# Display nicely using gt
+fixed_effects %>%
+  gt() %>%
+  tab_header(title = "LMM Summary – Genotypes") %>%
+  fmt_number(columns = c(Estimate, `Std. Error`, `t-value`), decimals = 4)
+
+```
+
+
+##### Create table for ANOVA results from both models for FV FM data
+
+```{r cars}
+
+
+# Create data frame for ANOVA results from both models
+anova_data <- data.frame(Effect = c("Genotype", "Treatment", "Genotype × Treatment","Source Nursery","Treatment", "Source Nursery × Treatment"),
+  Model = c("Model 1: Genotype * Treat", "Model 1: Genotype * Treat", "Model 1: Genotype * Treat","Model 2: Source.Nursery * Treat","Model 2: Source.Nursery * Treat","Model 2: Source.Nursery * Treat"),
+  F_value = c(2.6833, 198.5647, 6.0149,  # From first model (Genotype * Treat)
+    0.1796, 139.7299, 9.8101   # From second model (Source.Nursery * Treat)
+  ),
+  p_value = c( 0.003153, 2.2e-16, 3.433e-16,  # From first model
+    0.8385, 2.2e-16, 1.445e-09     # From second model
+  ))
+
+# Add significance stars
+anova_data <- anova_data %>%
+  mutate(p_value_numeric = p_value,
+    Significance = case_when(
+      p_value_numeric < 0.001 ~ "***",
+      p_value_numeric < 0.01 ~ "**",
+      p_value_numeric < 0.05 ~ "*",
+      p_value_numeric < 0.1 ~ ".",
+      TRUE ~ ""),
+    p_value = formatC(p_value_numeric, format = "e", digits = 3),
+    p_value = paste0(p_value, Significance)) %>%
+  select(Effect, Model, F_value, p_value)
+
+# Create table using gt
+anova_data %>%
+  gt() %>%
+  tab_header(title = "ANOVA Results for Linear Mixed-Effects Models",subtitle = "Significant Effects and Interactions") %>%
+  fmt_number(columns = c(F_value),decimals = 2) %>%
+  cols_label(Effect = "Effect", Model = "Model", F_value = "F-value",p_value = "p-value") %>%
+  tab_style(style = cell_text(align = "center"),locations = cells_body(columns = c(F_value, p_value))) %>%
+  tab_options(table.font.size = 12,heading.title.font.size = 16,heading.subtitle.font.size = 14)
+```
+
+#### Analyze Fv Fm data for Source nursery interaction
+
+```{r cars}
+
+# Summarize mean Avg.Fv.Fm by Source.Nursery and Treat
+summary_data <- DF %>%
+  group_by(Source.Nursery, Treat) %>%
+  summarise(mean_FvFm = mean(Avg.Fv.Fm, na.rm = TRUE),st_dev = mean(St.Dev, na.rm = TRUE),n = n(),.groups = "drop")
+
+# Print summary data
+print(summary_data)
+
+# Fit linear mixed-effects model with Source.Nursery
+model <- lmer(Avg.Fv.Fm ~ Source.Nursery * Treat + (1 | Genotype), data = DF, control = lmerControl(optimizer = "bobyqa"))
+summary(model)
+
+# Check for convergence issues
+if (any(grepl("failed to converge", capture.output(summary(model))))) {
+  cat("Convergence warning detected. Trying alternative optimizer...\n")
+  model <- lmer(Avg.Fv.Fm ~ Source.Nursery * Treat + (1 | Genotype), data = DF, 
+                control = lmerControl(optimizer = "nloptwrap"))
+}
+
+# Model diagnostics
+# Residuals vs Fitted plot
+png("residuals_vs_fitted.png")
+plot(model, resid(., scaled = TRUE) ~ fitted(.), 
+     main = "Residuals vs Fitted", xlab = "Fitted Values", ylab = "Scaled Residuals")
+dev.off()
+
+# Q-Q plot for normality of residuals
+png("qq_plot.png")
+qqnorm(resid(model), main = "Q-Q Plot of Residuals")
+qqline(resid(model), col = "red")
+dev.off()
+
+# Model summary
+summary(model)
+
+# ANOVA to test significance of fixed effects
+anova_result <- anova(model)
+print(anova_result)
+
+# Post-hoc comparisons if Source.Nursery is significant
+if (anova_result["Source.Nursery", "Pr(>F)"] < 0.05) {
+  emm <- emmeans(model, ~ Source.Nursery | Treat)
+  pairwise <- pairs(emm, adjust = "tukey")
+  print(summary(emm))
+  print(pairwise)
+}
+
+print(summary(emm))
+
+
+# Visualize interaction between Source.Nursery and Treat
+ggplot(summary_data, aes(x = Treat, y = mean_FvFm, color = Source.Nursery)) +
+  geom_point(size = 3) +
+  geom_errorbar(aes(ymin = mean_FvFm - st_dev, ymax = mean_FvFm + st_dev), width = 0.1) +
+  theme_minimal() +
+  labs( title = "Mean Avg.Fv.Fm by Source Nursery and Treatment", x = "Treatment", y = "Mean Avg.Fv.Fm",color = "Source Nursery") +
+  theme(legend.position = "top")
+
+ggsave("source_nursery_treat_interaction.png")
+
+
+# Tidy fixed effect estimates
+model_summary <- broom.mixed::tidy(model, effects = "fixed") %>%
+  filter(p.value < 0.05) %>%
+  mutate(Significance = case_when(
+    p.value < 0.001 ~ "***",
+    p.value < 0.01  ~ "**",
+    p.value < 0.05  ~ "*",
+    TRUE            ~ ""
+  )) %>%
+  select(term, estimate, statistic, p.value, Significance)
+
+# Add variable categories for interpretation
+model_summary <- model_summary %>%
+  mutate(Category = case_when(
+    grepl("^Genotype:", term) ~ "Genotype × Treatment Interaction",
+    grepl("^Treat", term)     ~ "Treatment Effect",
+    grepl("^Genotype", term)  ~ "Genotype Main Effect",
+    TRUE                      ~ "Other"))
+
+# Clean up term names
+model_summary <- model_summary %>%
+  mutate(term = gsub("Genotype", "", term),
+         term = gsub("Treat", "Treatment: ", term),
+         term = gsub(":", " × ", term))
+
+# Join F-values from ANOVA
+anova_summary <- anova(model) %>%
+  as.data.frame() %>%
+  tibble::rownames_to_column("Effect") %>%
+  select(Effect, `F value`, `Pr(>F)`)
+
+# Format ANOVA summary for inclusion
+anova_summary <- anova_summary %>%
+  filter(`Pr(>F)` < 0.05) %>%
+  mutate(Significance = case_when(
+    `Pr(>F)` < 0.001 ~ "***",
+    `Pr(>F)` < 0.01  ~ "**",
+    `Pr(>F)` < 0.05  ~ "*",
+    TRUE             ~ "" ))
+
+# Print both summaries
+cat("\n### 🔍 Significant Fixed Effects\n")
+kable(model_summary, digits = 4, col.names = c("Effect Term", "Estimate", "t-value", "p-value", "Significance", "Category"))
+
+cat("\n\n### 🔬 ANOVA Table: Significant Main Effects and Interactions\n")
+kable(anova_summary, digits = 4, col.names = c("Effect", "F-value", "p-value", "Significance"))
+
+
+# Tidy fixed effects
+fixed_eff <- broom.mixed::tidy(model, effects = "fixed") %>%
+  filter(p.value < 0.05) %>%
+  mutate( Effect = case_when(str_detect(term, ":") ~ "Genotype x Treatment",str_detect(term, "Genotype") ~ "Genotype",str_detect(term, "Treat") ~ "Treatment",TRUE ~ "Intercept"),
+    `p-value` = formatC(p.value, format = "e", digits = 3),
+    Signif = case_when(
+      p.value < 0.001 ~ "***",
+      p.value < 0.01 ~ "**",
+      p.value < 0.05 ~ "*",
+      p.value < 0.1 ~ ".",
+      TRUE ~ "")) %>%
+  select(Effect, term, estimate, statistic, `p-value`, Signif)
+
+# Rename columns for clarity
+colnames(fixed_eff) <- c("Effect", "Comparison", "Estimate", "t-value", "p-value", "Signif.")
+
+# Print nice table
+fixed_eff %>%
+  kable(digits = 4, caption = "Significant Fixed Effects from Mixed Model") %>%
+  kable_styling(full_width = FALSE, bootstrap_options = c("striped", "hover", "condensed"))
+
+
+# Create your kable table
+table_html <- fixed_eff %>%
+  kable("html", digits = 4, caption = "Significant Fixed Effects from Mixed Model") %>%
+  kable_styling(full_width = FALSE, bootstrap_options = c("striped", "hover", "condensed"))
+```
+
+#### Create final table of significant effects FVFM
+
+```{r cars}
+
+DF <- read.csv("PAM-Data.csv")
+DF <- DF %>% filter(!is.na(Avg.Fv.Fm))  # Remove rows with NA in Avg.Fv.Fm
+DF$Genotype <- as.factor(DF$Genotype)
+DF$Treat <- as.factor(DF$Treat)
+DF$Source.Nursery <- as.factor(DF$Source.Nursery)
+DF$Tank <- as.factor(DF$Tank)
+
+# Fit the first model: Genotype * Treat with Tank as random effect
+model_genotype_treat <- lmer(Avg.Fv.Fm ~ Genotype * Treat + (1 | Tank), data = DF, control = lmerControl(optimizer = "bobyqa"))
+
+# Fit the second model: Source.Nursery * Treat with Genotype as random effect
+model_nursery_treat <- lmer(Avg.Fv.Fm ~ Source.Nursery * Treat + (1 | Genotype), data = DF, control = lmerControl(optimizer = "bobyqa"))
+
+# Generate ANOVA tables for both models
+anova_genotype_treat <- anova(model_genotype_treat)
+anova_nursery_treat <- anova(model_nursery_treat)
+
+# Extract significant ANOVA effects (p < 0.05)
+significant_anova <- bind_rows(data.frame(
+    Effect = c("Genotype", "Treatment", "Genotype:Treatment"),
+    F_value = anova_genotype_treat$`F value`,
+    T_ratio = NA,
+    P_value = anova_genotype_treat$`Pr(>F)`,
+    Source = "LMM",
+    stringsAsFactors = FALSE) %>% filter(P_value < 0.05),
+  data.frame(
+    Effect = c("Source.Nursery", "Source.Nursery:Treatment"),
+    F_value = anova_nursery_treat$`F value`[c(1, 3)],
+    T_ratio = NA,
+    P_value = anova_nursery_treat$`Pr(>F)`[c(1, 3)],
+    Source = "LMM",
+    stringsAsFactors = FALSE) %>% filter(P_value < 0.05))
+
+# Post-hoc comparisons for Genotype by Treatment
+emmeans_genotype <- emmeans(model_genotype_treat, pairwise ~ Genotype | Treat)
+geno_contrasts <- summary(emmeans_genotype)$contrasts
+significant_geno_contrasts <- geno_contrasts %>%
+  as.data.frame() %>%
+  filter(p.value < 0.01) %>%  # Only highly significant results (p < 0.01)
+  mutate(Effect = paste("Genotype:", contrast, "(", Treat, ")"), F_value = NA, T_ratio = t.ratio,P_value = p.value,Source = "emmeans") %>%
+  select(Effect, F_value, T_ratio, P_value, Source)
+
+# Post-hoc comparisons for Source Nursery by Treatment
+emmeans_nursery <- emmeans(model_nursery_treat, pairwise ~ Source.Nursery | Treat)
+nursery_contrasts <- summary(emmeans_nursery)$contrasts
+significant_nursery_contrasts <- nursery_contrasts %>%
+  as.data.frame() %>%
+  filter(p.value < 0.01) %>%  # Only highly significant results (p < 0.01)
+  mutate(Effect = paste("Source Nursery:", contrast, "(", Treat, ")"),F_value = NA, T_ratio = t.ratio,P_value = p.value,Source = "emmeans") %>%
+  select(Effect, F_value, T_ratio, P_value, Source)
+
+# Combine significant ANOVA and post-hoc results
+significant_table <- bind_rows(significant_anova,significant_geno_contrasts,significant_nursery_contrasts)
+
+# Format F-values, t-ratios, and p-values
+significant_table <- significant_table %>%
+  mutate(F_value = ifelse(is.na(F_value), "-", round(F_value, 2)),T_ratio = ifelse(is.na(T_ratio), "-", round(T_ratio, 2)), P_value = ifelse(P_value < 0.001, format(P_value, digits = 3, scientific = TRUE), sprintf("%.3f", P_value)))
+
+# Create a formatted table using kable and kableExtra
+SIGEFF_table <- kable(significant_table %>% select(-Source), col.names = c("Effect", "F-value", "t-ratio", "P-value"),align = c("l", "c", "c", "c"),caption = "Significant Effects on Photosynthetic Efficiency (Fv/Fm) (p < 0.05 for ANOVA, p < 0.01 for post-hoc)",format = "html") %>%
+  kable_styling(bootstrap_options = c("striped", "hover", "condensed", "bordered"),full_width = FALSE,font_size = 12, position = "center") %>%
+  add_header_above(c(" " = 1, "Statistics" = 3)) %>%
+  row_spec(0, bold = TRUE, background = "#f2f2f2") %>%
+  row_spec(which(significant_table$Source == "LMM"), background = "#e6f3ff") %>%  # Light blue for LMM
+  row_spec(which(significant_table$Source == "emmeans"), background = "#fff0e6") %>%  # Light yellow for emmeans
+  column_spec(1, width = "8cm") %>%
+  column_spec(2, width = "2.5cm") %>%
+  column_spec(3, width = "2.5cm") %>%
+  column_spec(4, width = "2.5cm") %>%
+  footnote(
+    general = "F-values and t-ratios are rounded to two decimal places or marked as '-' where not applicable. P-values < 0.001 are shown in scientific notation; others are rounded to three decimal places. Significant effects (p < 0.05 for ANOVA, blue; p < 0.01 for post-hoc, yellow) from ANOVA and post-hoc pairwise comparisons are included.",
+    general_title = "Note: ")
+
+# Save the table as an HTML file
+html_file <- "fvfm_effects_table.html"
+save_kable(SIGEFF_table, file = html_file)
+
+
+# Print the table to console for verification
+print(SIGEFF_table)
+```
+
+
+
+####Analyzing SA data
+
+```{r pressure, echo=FALSE}
+# Summarize tissue loss by genotype and treatment
+tissue_loss_geno_treat <- DF1 %>%
+  group_by(Genotype, Treat) %>%
+  summarise(Mean_Tissue_Loss = mean(Tissue_Change, na.rm = TRUE),
+    SD_Tissue_Loss = sd(Tissue_Change, na.rm = TRUE),
+    n = n()) %>%
+  arrange(Genotype, desc(Mean_Tissue_Loss))
+
+
+print("Tissue Loss by Genotype and Treatment:")
+print(tissue_loss_geno_treat)
+
+# Mixed-effects model for tissue loss with genotype and treatment
+model_genotype_treat <- lmer(Tissue_Change ~ Genotype * Treat + (1|Tank), data = DF1)
+summary(model_genotype_treat)
+
+# Post-hoc comparisons for genotype and treatment interactions
+emmeans_tissue <- emmeans(model_genotype_treat, pairwise ~ Genotype | Treat)
+print("Post-hoc comparisons for Tissue Loss:")
+summary(emmeans_tissue)
+
+
+# Mixed-effects model for tissue loss with source nursery and treatment
+model_nursery_treat <- lmer(Tissue_Change ~ Source.Nursery * Treat + (1|Tank), data = DF1)
+summary(model_nursery_treat)
+
+# Post-hoc comparisons for genotype and treatment interactions
+emmeans_tissue <- emmeans(model_nursery_treat, pairwise ~ Source.Nursery | Treat)
+print("Post-hoc comparisons for Tissue Loss:")
+summary(emmeans_tissue)
+
+
+### Table
+
+
+# Summarize tissue loss by genotype and treatment
+tissue_loss_geno_treat <- DF1 %>%
+  group_by(Genotype, Treat) %>%
+  summarise(Mean_Tissue_Loss = mean(Tissue_Change, na.rm = TRUE),SD_Tissue_Loss = sd(Tissue_Change, na.rm = TRUE), n = n(),.groups = "drop") %>%
+  arrange(Genotype, desc(Mean_Tissue_Loss))
+
+# Create a table for tissue loss summary
+tissue_table <- tissue_loss_geno_treat %>%
+  mutate(Mean_Tissue_Loss = round(Mean_Tissue_Loss, 3),SD_Tissue_Loss = round(SD_Tissue_Loss, 3),`Mean ± SD` = paste0(Mean_Tissue_Loss, " ± ", SD_Tissue_Loss)) %>%
+  select(Genotype, Treat, `Mean ± SD`, n)
+
+# Extract significant fixed effects from the model
+model_tissue <- lmer(Tissue_Change ~ Genotype * Treat + (1|Tank), data = DF1)
+fixed_effects <- summary(model_tissue)$coefficients
+sig_effects <- as.data.frame(fixed_effects) %>%
+  rownames_to_column("Term") %>%
+  filter(`Pr(>|t|)` < 0.05) %>%
+  mutate(Estimate = round(Estimate, 3),`Std. Error` = round(`Std. Error`, 3),`t value` = round(`t value`, 3),
+    `p value` = format.pval(`Pr(>|t|)`, digits = 3)) %>%
+  select(Term, Estimate, `Std. Error`, `t value`, `p value`)
+
+# Extract significant post-hoc comparisons
+emmeans_tissue <- emmeans(model_tissue, pairwise ~ Genotype | Treat)
+posthoc <- summary(emmeans_tissue)$contrasts %>%
+  as.data.frame() %>%
+  filter(p.value < 0.05) %>%
+  mutate(contrast = as.character(contrast), estimate = round(estimate, 3),SE = round(SE, 3),`t.ratio` = round(t.ratio, 3),p.value = format.pval(p.value, digits = 3)) %>%
+  select(Treat, contrast, estimate, SE, `t.ratio`, p.value)
+
+# Combine tables for display
+# Tissue loss summary table
+tissue_kable <- kable(tissue_table, caption = "Mean Tissue Loss by Genotype and Treatment") %>%
+  kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE) %>%
+  collapse_rows(columns = 1, valign = "top")
+
+# Significant fixed effects table
+sig_effects_kable <- kable(sig_effects, caption = "Significant Fixed Effects from Mixed-Effects Model") %>%
+  kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE)
+
+# Significant post-hoc comparisons table
+posthoc_kable <- kable(posthoc, caption = "Significant Post-Hoc Comparisons (Genotype | Treatment)") %>%
+  kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE) %>%
+  collapse_rows(columns = 1, valign = "top")
+
+# Print tables
+cat("## Tissue Loss Summary\n")
+print(tissue_kable)
+cat("\n## Significant Fixed Effects\n")
+print(sig_effects_kable)
+cat("\n## Significant Post-Hoc Comparisons\n")
+print(posthoc_kable)
+```
+
+### SA tables
+```{r pressure, echo=FALSE}
+
+
+#### Make an ANOVA Table analyzing interactions
+
+# Extract relevant statistics
+anova_table <- bind_rows(
+  data.frame(Effect = c("Genotype", "Treatment", "Genotype × Treatment"),F_value = anova_genotype_treat$`F value`,
+    P_value = anova_genotype_treat$`Pr(>F)`,stringsAsFactors = FALSE),
+  data.frame(Effect = c("Source Nursery", "Treatment", "Source Nursery × Treatment"),
+    F_value = anova_nursery_treat$`F value`,P_value = anova_nursery_treat$`Pr(>F)`,stringsAsFactors = FALSE))
+
+# Format F-values and p-values
+anova_table <- anova_table %>%
+  mutate(F_value = round(F_value, 2),
+    P_value = ifelse(P_value < 0.001, format(P_value, digits = 3, scientific = TRUE), 
+                     sprintf("%.3f", P_value)))
+
+# Create a formatted table using kable and kableExtra
+ANOVA_tissuex_table <- kable(anova_table, col.names = c("Effect", "F-value", "P-value"), align = c("l", "c", "c"),
+                     caption = "ANOVA Results for Effects on Coral Tissue Surface Area Loss",format = "html") %>%
+  kable_styling(bootstrap_options = c("striped", "hover", "condensed", "bordered"),full_width = FALSE,font_size = 12,position = "center") %>%
+  add_header_above(c(" " = 1, "ANOVA Statistics" = 2)) %>%
+  row_spec(0, bold = TRUE, background = "#f2f2f2") %>%
+  column_spec(1, width = "6cm") %>%
+  column_spec(2, width = "3cm") %>%
+  column_spec(3, width = "3cm") %>%
+  footnote(general = "F-values are rounded to two decimal places. P-values < 0.001 are shown in scientific notation; others are rounded to three decimal places.",
+    general_title = "Note: ")
+
+# Print the table
+print(ANOVA_tissuex_table)
+
+
+
+
+
+############## Create table for sig effects on tisue surface area
+
+
+
+# Generate ANOVA tables for both models
+anova_genotype_treat <- anova(model_genotype_treat)
+anova_nursery_treat <- anova(model_nursery_treat)
+
+# Extract significant ANOVA effects (p < 0.05)
+significant_anova <- bind_rows(data.frame( Effect = c("Genotype", "Treatment"),F_value = anova_genotype_treat$`F value`[1:2],T_ratio = NA,  # No t-ratio for ANOVA main effects
+    P_value = anova_genotype_treat$`Pr(>F)`[1:2],
+    stringsAsFactors = FALSE),
+  data.frame( Effect = c("Source Nursery", "Treatment"),F_value = anova_nursery_treat$`F value`[1:2],
+    T_ratio = NA,  # No t-ratio for ANOVA main effects
+    P_value = anova_nursery_treat$`Pr(>F)`[1:2],
+    stringsAsFactors = FALSE))
+
+# Post-hoc comparisons for Genotype by Treatment
+emmeans_genotype <- emmeans(model_genotype_treat, pairwise ~ Genotype | Treat)
+geno_contrasts <- summary(emmeans_genotype)$contrasts
+significant_geno_contrasts <- geno_contrasts %>%
+  as.data.frame() %>%
+  filter(p.value < 0.05) %>%
+  mutate(Effect = paste("Genotype:", contrast, "(", Treat, ")"),
+    F_value = NA,  # F-value not directly available for contrasts
+    T_ratio = t.ratio,
+    P_value = p.value) %>%
+  select(Effect, F_value, T_ratio, P_value)
+
+# Post-hoc comparisons for Source Nursery by Treatment
+emmeans_nursery <- emmeans(model_nursery_treat, pairwise ~ Source.Nursery | Treat)
+nursery_contrasts <- summary(emmeans_nursery)$contrasts
+significant_nursery_contrasts <- nursery_contrasts %>%
+  as.data.frame() %>%
+  filter(p.value < 0.05) %>%
+  mutate( Effect = paste("Source Nursery:", contrast, "(", Treat, ")"),
+    F_value = NA,  # F-value not directly available for contrasts
+    T_ratio = t.ratio,
+    P_value = p.value) %>%
+  select(Effect, F_value, T_ratio, P_value)
+
+# Combine significant ANOVA and post-hoc results
+significant_table <- bind_rows(significant_anova, significant_geno_contrasts,
+  significant_nursery_contrasts)
+
+# Format F-values, t-ratios, and p-values
+significant_table <- significant_table %>%
+  mutate(F_value = ifelse(is.na(F_value), "-", round(F_value, 2)),T_ratio = ifelse(is.na(T_ratio), "-", round(T_ratio, 2)), P_value = ifelse(P_value < 0.001, format(P_value, digits = 3, scientific = TRUE), 
+                     sprintf("%.3f", P_value)))
+
+# Create a formatted table using kable and kableExtra
+Tissue_sigeff_table <- kable(significant_table, col.names = c("Effect", "F-value", "t-ratio", "P-value"),
+                     align = c("l", "c", "c", "c"), caption = "Significant Effects on Coral Tissue Surface Area",
+                     format = "html") %>%
+  kable_styling( bootstrap_options = c("striped", "hover", "condensed", "bordered"),
+    full_width = FALSE,
+    font_size = 12,
+    position = "center" ) %>%
+  add_header_above(c(" " = 1, "Statistics" = 3)) %>%
+  row_spec(0, bold = TRUE, background = "#f2f2f2") %>%
+  row_spec(1:4, background = "#e6f3ff") %>%  # Highlight main effects
+  row_spec(5:nrow(significant_table), background = "#fff0e6") %>%  # Highlight post-hoc contrasts
+  column_spec(1, width = "8cm") %>%
+  column_spec(2, width = "2.5cm") %>%
+  column_spec(3, width = "2.5cm") %>%
+  column_spec(4, width = "2.5cm") %>%
+  footnote(
+    general = "F-values and t-ratios are rounded to two decimal places or marked as '-' where not applicable. P-values < 0.001 are shown in scientific notation; others are rounded to three decimal places. Significant effects (p < 0.05) from ANOVA and post-hoc pairwise comparisons are included.",
+    general_title = "Note: ")
+
+# Print the table
+print(Tissue_sigeff_table)
+
+#Save the table as an HTML file
+
+
+html_file <- "significant_effects_table.html" 
+save_kable(Tissue_sigeff_table, file = html_file)
+
+
+
+#Print the table
+
+print(Tissue_sigeff_table)
+
+```
+
+
+```
+
+Note that the `echo = FALSE` parameter was added to the code chunk to prevent printing of the R code that generated the plot.

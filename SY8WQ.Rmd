@@ -1,0 +1,175 @@
+---
+title: "SY8-tempph"
+output: html_document
+date: "2025-01-07"
+---
+
+```{r setup, include=FALSE}
+library(ggplot2)
+library(scales)
+library(lubridate)
+library(dplyr)
+library(stats)
+library(tidyverse)
+library(readr)
+library(patchwork)
+
+```
+
+## R Markdown
+
+This is an R Markdown document. Markdown is a simple formatting syntax for authoring HTML, PDF, and MS Word documents. For more details on using R Markdown see <http://rmarkdown.rstudio.com>.
+
+When you click the **Knit** button a document will be generated that includes both content as well as the output of any embedded R code chunks within the document. You can embed an R code chunk like this:
+
+```{r cars}
+df <- read.csv("SY8-WQ.csv")
+
+df$Collection.Date <- as.Date(as.character(df$Collection.Date), format = "%m/%d/%Y")
+df <- df %>% filter(year(Collection.Date) == 2024)
+
+str(df$Collection.Date)
+head(df$Collection.Date)
+unique(df$Collection.Date)
+
+```
+
+## Plot Temp and pH
+
+
+```{r pressure, echo=FALSE}
+p1 <- df %>%
+  ggplot( aes(x=Collection.Date, y=Temperature...C., group=Treatment, color=Treatment)) +
+    geom_line() +
+     scale_color_manual(values = c("CTRL" = "#4C9F4E","OA" = "#1F77B4","OW" = "#6F3C91","OW + OA" = "red")) +
+  labs(x = "Date", y = expression(Temperature~(degree~C))) +
+  theme_minimal()+
+  theme(axis.text.x = element_text(angle = 45, hjust = 1), legend.position = "none") # Rotate x-axis labels
+
+
+print(p1)
+```
+
+
+
+```{r pressure, echo=FALSE}
+p2 <- df %>%
+  ggplot( aes(x=Collection.Date, y=pH, group=Treatment, color=Treatment)) +
+    geom_line() +
+     scale_color_manual(values = c("CTRL" = "#4C9F4E","OA" = "#1F77B4","OW" = "#6F3C91","OW + OA" = "red")) +
+  labs(x = "Date", y = expression(pH)) +
+  theme_minimal()+
+  theme(axis.text.x = element_text(angle = 45, hjust = 1)) # Rotate x-axis labels
+```
+
+
+```{r pressure, echo=FALSE}
+p1+p2+ plot_layout(guides = "collect")
+```
+
+###Adding in the YSI data
+```{r pressure, echo=FALSE}
+df <- read.csv("YSIWQ.csv")
+str(df)
+
+df$Collection.Date <- as.Date(as.character(df$Collection.Date), format = "%m/%d/%Y")
+df <- df %>% filter(year(Collection.Date) == 2024)
+df$DO..mg.L. <- as.numeric(df$DO..mg.L.) # Convert DO..mg.L. to numeric
+
+###DO PLOT
+p3 <- df %>%
+  ggplot(aes(x = Collection.Date, y = DO..mg.L., group = Treatment, color = Treatment)) +
+  geom_line() +
+  scale_color_manual(values = c("CTRL" = "#4C9F4E", "OA" = "#1F77B4", "OW" = "#6F3C91", "OW + OA" = "red")) +
+  scale_x_date(date_labels = "%b %d", breaks = as.Date(c("2024-10-01", "2024-10-15", "2024-11-01", "2024-11-15"))) +
+  labs(x = "Date", y = expression(DO~(mg/L))) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1), legend.position = "none")
+
+
+print(p3)
+
+
+####SALINITY PLOT
+
+df$Salinity..ppt. <- as.numeric(df$Salinity..ppt.) # Convert Salinity to numeric
+
+p4 <- df %>%
+  ggplot(aes(x = Collection.Date, y = Salinity..ppt., group = Treatment, color = Treatment)) +
+  geom_line() +
+  scale_color_manual(values = c("CTRL" = "#4C9F4E", "OA" = "#1F77B4", "OW" = "#6F3C91", "OW + OA" = "red")) +
+  scale_x_date(date_labels = "%b %d", breaks = as.Date(c("2024-10-01", "2024-10-15", "2024-11-01", "2024-11-15"))) +
+  labs(x = "Date", y = expression(Salinity~(ppt))) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1), legend.position = "none")
+
+
+print(p4)
+
+###flow
+
+df$Flow..F. <- as.numeric(df$Flow..F.)
+
+df <- df %>% 
+  filter(!is.na(Flow..F.))
+
+p5 <- df %>%
+  ggplot(aes(x = Collection.Date, y = Flow..F., group = Treatment, color = Treatment)) +
+  geom_line() +
+  scale_color_manual(values = c("CTRL" = "#4C9F4E", "OA" = "#1F77B4", "OW" = "#6F3C91", "OW + OA" = "red")) +
+  scale_x_date(date_labels = "%b %d", breaks = as.Date(c("2024-10-01", "2024-10-15", "2024-11-01", "2024-11-15"))) +
+  labs(x = "Date", y = expression(Flow~(mL/min))) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1), legend.position = "none")
+
+
+print(p5)
+
+
+
+p7 <- ((p1 + p2) / (p3 + p4))
+print(p7)
+
+ggsave("SY8WQ-7-4.png", plot = p7, width = 10, height = 6, dpi = 300)
+```
+
+
+### PAR
+
+```{r pressure, echo=FALSE}
+
+dfPAR <- read_csv("PARSY8.csv")
+
+# Convert Date column to Date format
+dfPAR$Date <- as.Date(dfPAR$Date, format = "%m/%d/%Y")
+
+# Filter for year 2024 and non-missing Treatment
+dfPAR <- dfPAR %>%
+  filter(year(Date) == 2024, !is.na(RW.Treatment))
+
+# Convert Date to factor for equal spacing
+dfPAR$Date <- factor(dfPAR$Date, levels = as.character(unique(dfPAR$Date)))
+
+# Check unique dates
+unique_dates <- unique(dfPAR$Date)
+print("Unique dates in the dataset:")
+print(unique_dates)
+
+# Create the plot with all unique dates on the x-axis
+p6 <- dfPAR %>%
+  ggplot(aes(x = Date, y = PAR, group = RW.Treatment, color = RW.Treatment)) +
+  geom_line() +
+  scale_color_manual(values = c("Ctrl" = "#4C9F4E", "Heat" = "red"), labels = c("Ctrl" = "CTRL", "Heat" = "Heat")) +
+  scale_x_discrete(labels = function(x) format(as.Date(x), "%b %d")) +  # Use all unique dates as breaks
+  labs(x = "Date", y = expression(PAR), color = "Raceway Treatment") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+# Print the plot
+print(p6)
+
+ggsave("SY8WQ-PAR.png", plot = p6, width = 10, height = 6, dpi = 300)
+
+```
+
+Note that the `echo = FALSE` parameter was added to the code chunk to prevent printing of the R code that generated the plot.
